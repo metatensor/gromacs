@@ -507,7 +507,6 @@ void MetatomicForceProvider::gatherAtomNumbersIndices(const MDModulesAtomsRedist
     mtaToGlobalMta_.clear();
     atomNumbers_.clear();
     gmxLocalToMtaIdx_.clear();
-    globalMtaToLocalHome_.clear();
 
     if (mpiComm_.isParallel())
     {
@@ -645,13 +644,6 @@ void MetatomicForceProvider::gatherAtomNumbersIndices(const MDModulesAtomsRedist
             atomNumbers_[i]         = options_.params_.atoms_.atom[globalIdx].atomnumber;
             gmxLocalToMtaIdx_[localIndex] = i;
         }
-    }
-
-    // Home atoms of this rank, keyed by global index in the input group.
-    globalMtaToLocalHome_.reserve(numHomeMta_);
-    for (int32_t i = 0; i < numHomeMta_; i++)
-    {
-        globalMtaToLocalHome_[mtaToGlobalMta_[i]] = i;
     }
 
     GMX_RELEASE_ASSERT(std::count(atomNumbers_.begin(), atomNumbers_.end(), 0) == 0,
@@ -1289,7 +1281,8 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
             MetatomicTimer ncTimer("ncExtract", mpiComm_);
 
             auto forces_map =
-                    dict_output.at(data_->nc_forces_key).toCustomClass<metatensor_torch::TensorMapHolder>();
+                    dict_output.at(data_->nc_forces_key)
+                            .toCustomClass<metatensor_torch::TensorMapHolder>();
             auto forces_block =
                     metatensor_torch::TensorMapHolder::block_by_id(forces_map, 0);
             forceTensor = forces_block->values().squeeze(-1)

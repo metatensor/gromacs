@@ -41,8 +41,6 @@
 
 #pragma once
 
-#include <unordered_map>
-
 #include "gromacs/mdtypes/iforceprovider.h"
 
 #include "metatomic_options.h"
@@ -166,10 +164,6 @@ private:
     //! Needed because excludedPairlist_ entries can reference any image.
     //! Initialized to -1 for non-MTA atoms.
     std::vector<int32_t> gmxLocalToMtaIdx_;
-
-    //! Maps a global index in the input group to the local home model index.
-    //! Records the home atoms of this rank. Built in gatherAtomNumbersIndices().
-    std::unordered_map<int32_t, int32_t> globalMtaToLocalHome_;
 
     //! Pairlist in MTA model indices, flat [i0,j0, i1,j1, ...].
     //! Built from GROMACS excludedPairlist_ with negated cell shifts.
