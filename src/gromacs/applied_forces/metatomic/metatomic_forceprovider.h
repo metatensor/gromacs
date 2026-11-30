@@ -65,12 +65,12 @@ class MpiComm;
  *
  * ## Domain decomposition
  *
- * With more than one rank every rank evaluates the model on all atoms of
- * the input group, since a model can depend on atoms several cutoffs away.
- * The ranks gather the atoms they own (gatherRemoteAtoms()) and the pairs of
- * their GROMACS pairlists (gatherRemotePairs()), which hold each pair on
- * exactly one rank. The energy is that of the home atoms only
- * (`selected_atoms`), so the sum over ranks counts each atom once.
+ * With more than one rank, every rank gathers the home atoms and the
+ * pairlist pairs of the input group and evaluates the whole group.
+ * selected_atoms is the home atoms, so the sum over ranks counts each atom
+ * once. A model can depend on atoms several cutoffs away, and the GROMACS
+ * pairlists hold each pair on exactly one rank (gatherRemoteAtoms() and
+ * gatherRemotePairs()).
  *
  * **Forces**: the backward pass gives forces on all atoms of the group.
  * ForceWithVirial is not communicated by dd_move_f, so forces on home atoms
@@ -158,8 +158,8 @@ private:
     //! Maps model index [0, numLocalMta_) -> GROMACS local buffer index (first occurrence).
     //! Used for position gathering and force scattering.
     std::vector<int32_t> mtaToGmxLocal_;
-    //! Maps model index [0, numLocalMta_) -> global MTA index [0, N_total_mta).
-    //! Used for scatter/gather in the global force buffer during MPI all-reduce.
+    //! Maps model index [0, numLocalMta_) -> global index in the input group.
+    //! Indexes the force buffer reduced by distributeNonHomeForces().
     std::vector<int32_t> mtaToGlobalMta_;
     //! Maps ANY GROMACS local buffer index -> MTA model index.
     //! Includes ALL periodic ghost images of each atom (not just the first).
@@ -167,9 +167,8 @@ private:
     //! Initialized to -1 for non-MTA atoms.
     std::vector<int32_t> gmxLocalToMtaIdx_;
 
-    //! Maps global MTA index -> local home model index (only home atoms).
-    //! Built in gatherAtomNumbersIndices(), used by distributeNonHomeForces()
-    //! to identify incoming forces destined for this rank's home atoms.
+    //! Maps a global index in the input group to the local home model index.
+    //! Records the home atoms of this rank. Built in gatherAtomNumbersIndices().
     std::unordered_map<int32_t, int32_t> globalMtaToLocalHome_;
 
     //! Pairlist in MTA model indices, flat [i0,j0, i1,j1, ...].

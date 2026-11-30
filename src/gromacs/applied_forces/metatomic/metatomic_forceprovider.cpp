@@ -41,10 +41,10 @@
  * whatever its range.
  *
  * Common design points:
- *  - Forces: home forces applied directly; non-home forces exchanged via
- *    sparse indexed communication.  ForceWithVirial is not communicated
- *    by dd_move_f, so we handle it ourselves.  Dense allreduce fallback
- *    for small systems (N_total < 1000).
+ *  - Forces: the backward pass gives forces on every atom of the group.
+ *    ForceWithVirial is not communicated by dd_move_f, so forces on home
+ *    atoms are applied directly and forces on the other atoms are reduced
+ *    onto the ranks that own them.
  *  - Ghost deduplication: periodic ghost images share the same model index
  *    but all GROMACS local indices are mapped via gmxLocalToMtaIdx_.
  *
@@ -342,18 +342,10 @@ MetatomicForceProvider::MetatomicForceProvider(const MetatomicOptions& options,
     auto requested_output = torch::make_intrusive<metatomic_torch::ModelOutputHolder>();
     // Request the same sample granularity the model declares (atom vs system).
     requested_output->set_sample_kind(model_output->sample_kind());
-    if (!modelOutputIsAtomSample(model_output))
-    {
-        // Every rank evaluates the whole input group and keeps the energies
-        // of its home atoms. An energy of the whole system can not be split
-        // that way and would be counted once per rank.
-        if (mpiComm_.isParallel())
-        {
-            GMX_THROW(NotImplementedError(
-                    "The metatomic model has no per-atom energy output (sample_kind != \"atom\"). "
-                    "Such a model can only be run on a single rank."));
-        }
-    }
+    // With more than one rank, selected_atoms holds the home atoms of the rank
+    // and the model returns the energy of those atoms only, for a per-atom
+    // output (one row per home atom) and for a per-system output (their sum)
+    // alike. GROMACS sums the ranks, so both kinds are counted once.
     requested_output->explicit_gradients = {};
     requested_output->set_quantity("energy");
     requested_output->set_unit("kJ/mol");
@@ -655,8 +647,7 @@ void MetatomicForceProvider::gatherAtomNumbersIndices(const MDModulesAtomsRedist
         }
     }
 
-    // Build reverse map: global MTA index -> local home model index.
-    // Used by sparse force distribution to route incoming forces to home atoms.
+    // Home atoms of this rank, keyed by global index in the input group.
     globalMtaToLocalHome_.reserve(numHomeMta_);
     for (int32_t i = 0; i < numHomeMta_; i++)
     {
@@ -969,9 +960,9 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
     // ranks.
     const bool useNewtonNL = mpiComm_.isParallel();
 
-    // Save original numLocalMta_ before potential backward ghost extension.
-    // Must be restored after model evaluation so that gatherAtomPositions
-    // on the next step does not access out-of-bounds mtaToGmxLocal_ entries.
+    // Save numLocalMta_ before gatherRemoteAtoms() appends atoms from other
+    // ranks. Restored after the model runs so the next step does not read
+    // past mtaToGmxLocal_.
     const int32_t origNumLocalMta = numLocalMta_;
 
     // Save original pairlist size; backward pairs are appended temporarily.
@@ -1012,11 +1003,39 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
     torch::Tensor forceTensor;
     torch::Tensor virialTensor;
     double        energy = 0.0;
+    // 0/1 flag. The sum over ranks is a logical OR. A rank that skips the
+    // model leaves it clear. energyRowKnown is set only when this rank has
+    // a per-atom row count to report.
+    int        energyRowMismatch    = 0;
+    int64_t    energyRowCount       = 0;
+    bool       energyRowKnown       = false;
+    const auto reduceEnergyRowCheck = [&]()
+    {
+        // Every rank calls this, so a throw does not leave the others in
+        // the next collective. sumReduce is the reduction the gathers use,
+        // and it works with library MPI and with thread-MPI.
+        mpiComm_.sumReduce(1, &energyRowMismatch);
+        if (energyRowMismatch != 0)
+        {
+            if (energyRowKnown)
+            {
+                GMX_THROW(InconsistentInputError(formatString(
+                        "The metatomic model returned %ld per-atom energies for %d selected atoms. "
+                        "The model has to honour selected_atoms to run on more than one rank.",
+                        static_cast<long>(energyRowCount),
+                        numHomeMta_)));
+            }
+            GMX_THROW(InconsistentInputError(
+                    "The metatomic model returned a per-atom energy whose row count does not "
+                    "match the selected atoms on another rank. "
+                    "The model has to honour selected_atoms to run on more than one rank."));
+        }
+    };
 
     // A rank without home atoms of the model has no energy to compute, and
     // models are not required to accept an empty selection. It still takes
-    // part in the gathers above and in the force distribution below, which
-    // are collective.
+    // part in the gathers above, the energy row check, and the force
+    // distribution below. Those are collective.
     if (!useNewtonNL || numHomeMta_ > 0)
     {
         MetatomicTimer modelTimer("model inference", mpiComm_);
@@ -1252,14 +1271,25 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
         // so this sums only home atom energies (each home atom has a complete NL).
         energy = energy_tensor.sum().item<double>();
 
+        // A model that ignores selected_atoms returns a row for every atom of
+        // the system, and its energy would then be added on every rank.
+        // The throw is collective and happens before the backward pass.
+        const bool perAtomEnergy = energy_block->samples()->names().size() == 2;
+        if (useNewtonNL && perAtomEnergy && energy_tensor.size(0) != numHomeMta_)
+        {
+            energyRowMismatch = 1;
+            energyRowCount    = energy_tensor.size(0);
+            energyRowKnown    = true;
+        }
+        reduceEnergyRowCheck();
+
         if (data_->nonConservative)
         {
             // Non-conservative: extract forces directly from model output
             MetatomicTimer ncTimer("ncExtract", mpiComm_);
 
             auto forces_map =
-                    dict_output.at(data_->nc_forces_key)
-                            .toCustomClass<metatensor_torch::TensorMapHolder>();
+                    dict_output.at(data_->nc_forces_key).toCustomClass<metatensor_torch::TensorMapHolder>();
             auto forces_block =
                     metatensor_torch::TensorMapHolder::block_by_id(forces_map, 0);
             forceTensor = forces_block->values().squeeze(-1)
@@ -1286,15 +1316,10 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
                                           * (inputs.box_[YY][XX] * inputs.box_[ZZ][YY]
                                              - inputs.box_[YY][YY] * inputs.box_[ZZ][XX]);
 
-                // The stress is that of the whole input group and every rank
-                // gets the same tensor, while the virials of the ranks are
-                // summed. Each rank adds the share of its home atoms.
-                const double homeShare = static_cast<double>(numHomeMta_)
-                                         / static_cast<double>(options_.params_.mtaIndices_.size());
-
+                // Like the energy, the stress is that of the selected (home)
+                // atoms of this rank, and GROMACS sums the virials of the ranks.
                 // 1/2 for GROMACS' virial convention
-                virialTensor =
-                        (0.5 * homeShare * stress_tensor * volume).to(torch::kCPU).to(torch::kFloat64);
+                virialTensor = (0.5 * stress_tensor * volume).to(torch::kCPU).to(torch::kFloat64);
             }
             else
             {
@@ -1329,16 +1354,18 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
     }
     else
     {
+        // This rank did not call the model. It still joins the row check.
+        reduceEnergyRowCheck();
         // Non-conservative forces are rows of home atoms only
         forceTensor = torch::zeros({ data_->nonConservative ? 0 : numLocalMta_, 3 }, torch::kFloat64);
         virialTensor = torch::zeros({ 3, 3 }, torch::kFloat64);
     }
 
-    // Force distribution: home forces applied directly, non-home forces
-    // exchanged via sparse indexed communication (or dense fallback for
-    // small systems). ForceWithVirial is NOT communicated by dd_move_f.
-    // In non-conservative mode, the model returns forces for home atoms
-    // only (via selected_atoms), so we skip halo force exchange.
+    // Home forces are applied directly. Forces on the other atoms of the
+    // group are reduced onto the ranks that own them. ForceWithVirial is
+    // not communicated by dd_move_f. In non-conservative mode the model
+    // returns forces for the selected atoms only, so those are applied
+    // directly.
     MetatomicTimer forceScatterTimer("forceScatter", mpiComm_);
 
     const double* forceData = forceTensor.data_ptr<double>();
@@ -1374,8 +1401,8 @@ void MetatomicForceProvider::calculateForces(const ForceProviderInput& inputs, F
 
     forceScatterTimer.stop();
 
-    // Restore original state.  Backward ghost atoms have no GROMACS local
-    // buffer index, and backward pairs should not persist across steps.
+    // Drop the atoms and pairs gathered from other ranks. Those atoms have
+    // no GROMACS local index, and the gathered pairs do not persist.
     if (useNewtonNL)
     {
         if (numLocalMta_ != origNumLocalMta)
