@@ -108,13 +108,15 @@ if(NOT GMX_METATOMIC STREQUAL "OFF")
 
         set(GMX_TORCH ON)
 
-        # The headers of LibTorch 2.14 and later need C++20. Only the sources
-        # that include them are built with GMX_METATOMIC_CXX_STANDARD (see
-        # src/gromacs/applied_forces/metatomic/CMakeLists.txt), the rest of
-        # GROMACS keeps the configured standard.
-        set(GMX_METATOMIC_CXX_STANDARD ${CMAKE_CXX_STANDARD})
-        if(Torch_VERSION VERSION_GREATER_EQUAL 2.14 AND CMAKE_CXX_STANDARD LESS 20)
-            set(GMX_METATOMIC_CXX_STANDARD 20)
+        # The headers of LibTorch 2.13 and later need C++20, and metatomic-torch
+        # built against them exports cxx_std_20 to everything that links it,
+        # libgromacs included. Build all of GROMACS with one standard: the
+        # CUDA and HIP standards and the installed API follow
+        # CMAKE_CXX_STANDARD, which is fixed before Torch is found.
+        if(Torch_VERSION VERSION_GREATER_EQUAL 2.13 AND CMAKE_CXX_STANDARD LESS 20)
+            message(FATAL_ERROR
+                "LibTorch ${Torch_VERSION} needs C++20. Configure GROMACS with "
+                "-DCMAKE_CXX_STANDARD=20, or use LibTorch 2.12 or older.")
         endif()
 
         # The torch library directory has to be in the RPATH of libgromacs so

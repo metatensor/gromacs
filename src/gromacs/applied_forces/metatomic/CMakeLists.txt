@@ -45,18 +45,14 @@ add_library(metatomic_torch_module INTERFACE)
 # the stub force provider.
 if (GMX_TORCH AND NOT GMX_METATOMIC STREQUAL "OFF")
     # These two files are the only ones that include the LibTorch, metatensor
-    # and metatomic headers. LibTorch can require a newer C++ standard than
-    # GROMACS uses (GMX_METATOMIC_CXX_STANDARD, see cmake/gmxManageMetatomic.cmake),
-    # so they are built in an object library of their own with that standard.
+    # and metatomic headers, so they are the only ones that link them.
     add_library(metatomic_torch_objects OBJECT
                 metatomic_forceprovider.cpp
                 metatomic_mdmodule.cpp)
     if (BUILD_SHARED_LIBS)
         set_target_properties(metatomic_torch_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
-    set_target_properties(metatomic_torch_objects PROPERTIES
-                          CXX_STANDARD ${GMX_METATOMIC_CXX_STANDARD}
-                          CXX_SCAN_FOR_MODULES OFF)
+    set_target_properties(metatomic_torch_objects PROPERTIES CXX_SCAN_FOR_MODULES OFF)
     gmx_target_compile_options(metatomic_torch_objects)
     target_compile_definitions(metatomic_torch_objects PRIVATE HAVE_CONFIG_H)
     target_link_libraries(metatomic_torch_objects PRIVATE
