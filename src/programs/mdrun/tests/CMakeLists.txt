@@ -449,3 +449,21 @@ gmx_add_gtest_executable(${exename} MPI
         )
 target_link_libraries(${exename} PRIVATE mdrun_test_infrastructure)
 gmx_register_gtest_test(${testname} ${exename} MPI_RANKS 2 INTEGRATION_TEST QUICK_GPU_TEST)
+
+# Runs mdrun with the Lennard-Jones model of metatomic-core on argon, against the
+# analytic energy and forces on one rank, and against one rank on 2, 4 and 8 ranks.
+if (GMX_METATOMIC_ACTIVE)
+    set(exename "mdrun-metatomic-test")
+
+    gmx_add_gtest_executable(${exename} MPI
+        CPP_SOURCE_FILES
+        metatomic.cpp
+        # pseudo-library for code for mdrun
+        $<TARGET_OBJECTS:mdrun_objlib>
+    )
+    target_link_libraries(${exename} PRIVATE mdrun_test_infrastructure)
+    gmx_register_gtest_test(MdrunMetatomicOneRank ${exename} MPI_RANKS 1 INTEGRATION_TEST IGNORE_LEAKS)
+    gmx_register_gtest_test(MdrunMetatomicTwoRanks ${exename} MPI_RANKS 2 INTEGRATION_TEST IGNORE_LEAKS)
+    gmx_register_gtest_test(MdrunMetatomicFourRanks ${exename} MPI_RANKS 4 INTEGRATION_TEST IGNORE_LEAKS)
+    gmx_register_gtest_test(MdrunMetatomicEightRanks ${exename} MPI_RANKS 8 INTEGRATION_TEST IGNORE_LEAKS)
+endif()
