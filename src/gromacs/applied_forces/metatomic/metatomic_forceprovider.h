@@ -161,12 +161,12 @@ private:
     std::vector<int32_t> mtaToGlobalMta_;
     //! Maps ANY GROMACS local buffer index -> MTA model index.
     //! Includes ALL periodic ghost images of each atom (not just the first).
-    //! Needed because excludedPairlist_ entries can reference any image.
+    //! Needed because pairlist entries can reference any image.
     //! Initialized to -1 for non-MTA atoms.
     std::vector<int32_t> gmxLocalToMtaIdx_;
 
     //! Pairlist in MTA model indices, flat [i0,j0, i1,j1, ...].
-    //! Built from GROMACS excludedPairlist_ with negated cell shifts.
+    //! Built from GROMACS interacting and excluded pairlists with negated cell shifts.
     //! Used in both NL modes.
     std::vector<int32_t> pairlistMta_;
     //! Cell shifts for each pair (metatensor convention: shift applied to second atom).

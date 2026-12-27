@@ -27,3 +27,11 @@ which requires a CP2K 2027.1 or higher, whereas the default is
 short-range regularized point-charge coupling 
 ``qmmm-cp2k-dftb-electrostatic-coupling = point-charge``.
 Regular DFT methods are still using GEEP (Gauss) for electrostatics.
+
+ONIOM-style Metatomic/MM embedding
+""""""""""""""""""""""""""""""""""
+
+The :mdp:`metatomic-oniom` option subtracts the molecular-mechanics terms of the
+embedded atoms from the classical contribution, so the Metatomic model replaces
+them. The :mdp:`metatomic-link-atoms` option caps the bonds that cross the
+Metatomic/MM boundary with hydrogen link atoms.
